@@ -44,6 +44,8 @@ everywhere else in a window that keeps the formatting of what was selected.
 
 ### Fixed
 
+- Mac app from Homebrew: using it wrote files inside the app, which broke its
+  signature. It now leaves itself as it was installed.
 - Mac app: the local API refuses a web page that sends no `Origin`, such as an
   image's address. Such a page could reach its GET routes, though not read
   the answers.

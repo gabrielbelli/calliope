@@ -80,6 +80,16 @@ source_python="$(cd "$(dirname "$(uv python find 3.12)")/.." && pwd -P)"
 cp -R "$source_python" "$contents/Resources/python"
 uv pip install --quiet --python "$contents/Resources/python/bin/python3" \
     --break-system-packages -r "$here/server/requirements.txt"
+# Where it was installed here is nobody else's business.
+grep -rlI "$HOME" "$contents/Resources/python" | while IFS= read -r file; do
+    LC_ALL=C sed -i '' "s|$HOME|/opt|g" "$file"
+done
+# EVERY MODULE COMPILED NOW, AND NEVER CHECKED AGAIN. Python compiles what it imports and writes
+# it beside the source, and what uv had cached no longer matched the copies' dates: the first
+# `calliope --help` rewrote files inside the signed app, and its signature was broken from then on.
+find "$contents/Resources/python" -name __pycache__ -type d -prune -exec rm -rf {} +
+"$contents/Resources/python/bin/python3" -m compileall -q -j 0 --invalidation-mode unchecked-hash \
+    -s "$staging" "$contents/Resources/python/lib" > /dev/null || true    # some test files are broken on purpose
 
 echo "==> Model"
 models="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1"
@@ -99,6 +109,10 @@ done
 echo "==> Signature"
 codesign --force --sign - "$contents/Helpers/CalliopePlayer.app"
 codesign --force --sign - "$staging/Calliope.app"
+codesign --verify --strict --deep "$staging/Calliope.app"
+# And still whole after it was used.
+"$contents/Resources/cli/calliope" --help > /dev/null
+"$contents/Resources/python/bin/python3" -c "import kokoro_onnx, http.server"
 codesign --verify --strict --deep "$staging/Calliope.app"
 
 echo "==> Archive"
