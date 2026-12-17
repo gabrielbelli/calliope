@@ -30,6 +30,10 @@ Every route but GET /health refuses a request that carries an Origin header:
                                    an estimate from word lengths when the header is missing or
                                    does not fit)
                                 -> "calliope/<id>": forwarded to the Calliope server as "<id>"
+  GET  /preferences             -> {"voices": {language: ref}, "speed": n}: what Settings says,
+                                   with the standard voice where nothing was chosen
+  POST /preferences             {"speed": n} -> the same, saved
+  /integrations/...             -> the readers inside other applications (see Readers below)
   FORWARDED, below          -> passed to the Calliope server as they are, with the key: the
                                transcription and translation routes, jobs, stored
                                glossaries, voice clips, and the link downloader's /ui routes
@@ -42,8 +46,11 @@ stopped after CALLIOPE_ENGINE_IDLE_SECONDS without speech, unless CALLIOPE_KEEP_
 import http.client
 import json
 import os
+import plistlib
 import re
+import select
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -347,6 +354,184 @@ def forwarded(method, path):
         if method in methods and pattern.fullmatch(path):
             return timeout
     return None
+
+
+# ---------------------------------------------------------------- readers in other applications --
+#
+# A SELECTION IN A PAGE OR A NOTE IS READ WHERE IT IS. The browser extension and the Obsidian
+# plugin (clients/in-app-readers) highlight the words in the page itself, so for those two
+# applications the capsule is the fallback and not the answer. But the hotkey is system-wide and
+# the daemon has it, so something has to carry "read your selection" from the daemon into a
+# browser -- and nothing outside a browser can start a conversation with an extension. So the
+# extension asks first, and waits:
+#
+#   GET  /integrations/next?app=BUNDLE_ID&client=ID   held open up to POLL_SECONDS
+#            -> {"command": "speak", "id": N} | {"command": "stop"} | {}
+#   POST /integrations/answer  {"id": N, "client": ID, "taken": bool} -> {"go": bool}
+#   POST /integrations/started {"client": ID}   this reader began by itself: the others stop
+#   POST /integrations/speak   {"app": BUNDLE_ID} -> {"taken": bool}   from the daemon
+#   POST /integrations/stop    -> {"asked": bool}   every reader stops
+#   GET  /integrations         -> {"apps": [BUNDLE_ID, ...]} connected now
+#
+# "taken" IS ASKED AND NOT ASSUMED. An extension can be connected and still have nothing to read:
+# the selection is in the address bar, in a PDF, on a page extensions may not touch. Whoever asked
+# then opens the capsule as it always did. `go` closes the other gap: an answer that arrives after
+# the daemon gave up waiting must not start a second voice over the capsule.
+
+PREFERENCES_DOMAIN = os.environ.get("CALLIOPE_TEST_DEFAULTS") or "com.gabrielbelli.calliope-player"
+STANDARD_VOICES = {"zh": "zf_xiaobei", "en": "af_heart", "fr": "ff_siwis", "hi": "hf_alpha",
+                   "it": "if_sara", "ja": "jf_alpha", "pt": "pf_dora", "es": "ef_dora"}
+POLL_SECONDS = 25
+ANSWER_SECONDS = 1.2
+
+
+class Readers:
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.clients = {}        # id -> {"app", "polling", "seen", "queue", "poll": the newest poll's number}
+        self.reading = None      # the client that started and has not said it finished
+        self.asked = {}          # question id -> {"waiting": set of clients, "taken": client or None}
+        self.count = 0
+
+    def connected(self, app=None):
+        """The clients in a poll now, or between two: a poll ends every POLL_SECONDS."""
+        now = time.time()
+        return [name for name, client in self.clients.items()
+                if (client["polling"] or now - client["seen"] < 3) and app in (None, client["app"])]
+
+    def apps(self):
+        with self.changed:
+            return sorted({self.clients[name]["app"] for name in self.connected()})
+
+    def next(self, name, app, seconds=None, gone=lambda: False):
+        deadline = time.time() + (POLL_SECONDS if seconds is None else seconds)
+        with self.changed:
+            for old in [n for n, c in self.clients.items() if not c["polling"] and time.time() - c["seen"] > 60]:
+                del self.clients[old]
+            client = self.clients.setdefault(name, {"app": app, "polling": 0, "queue": [], "seen": 0, "poll": 0})
+            client["app"] = app
+            client["polling"] += 1
+            # ONLY THE NEWEST POLL IS ANSWERED. A reader that reconnects leaves its old one behind,
+            # and a command given to that goes nowhere.
+            client["poll"] += 1
+            mine = client["poll"]
+            self.changed.notify_all()
+            try:
+                while client["poll"] == mine:
+                    # A browser that was closed says nothing: its end of the line does.
+                    if gone():
+                        client["seen"] = 0
+                        for question in self.asked.values():
+                            question["waiting"].discard(name)
+                        self.changed.notify_all()
+                        return None
+                    if client["queue"]:
+                        client["seen"] = time.time()
+                        return client["queue"].pop(0)
+                    left = deadline - time.time()
+                    if left <= 0:
+                        client["seen"] = time.time()
+                        return {}
+                    self.changed.wait(min(left, 1))
+                return {}
+            finally:
+                client["polling"] -= 1
+
+    def speak(self, app):
+        """Ask the readers in `app`, and wait for one to say it has a selection."""
+        with self.changed:
+            names = self.connected(app)
+            if not names:
+                return False
+            self.count += 1
+            number = self.count
+            question = self.asked[number] = {"waiting": set(names), "taken": None}
+            for name in names:
+                self.clients[name]["queue"].append({"command": "speak", "id": number})
+            self.changed.notify_all()
+            deadline = time.time() + ANSWER_SECONDS
+            while question["taken"] is None and question["waiting"] and time.time() < deadline:
+                self.changed.wait(deadline - time.time())
+            del self.asked[number]          # an answer from now on is too late
+            for name in names:              # and so is a question nobody collected
+                client = self.clients.get(name)
+                if client:
+                    client["queue"] = [c for c in client["queue"] if c.get("id") != number]
+            if question["taken"] is None:
+                return False
+            self.tell_to_stop(but=question["taken"])
+            return True
+
+    def answer(self, number, name, taken):
+        with self.changed:
+            question = self.asked.get(number)
+            if not question or name not in question["waiting"]:
+                return False
+            question["waiting"].discard(name)
+            if taken and question["taken"] is None:
+                question["taken"] = name
+            self.changed.notify_all()
+            return question["taken"] == name
+
+    def tell_to_stop(self, but=None):
+        """Whether one of them was reading."""
+        with self.changed:
+            connected = self.connected()
+            for name in connected:
+                if name != but:
+                    self.clients[name]["queue"].append({"command": "stop"})
+            self.changed.notify_all()
+            return self.reading in connected and self.reading != but
+
+
+READERS = Readers()
+
+
+def stop_player():
+    """Stop the capsule, if it is speaking -- checked by name, as a stale pid is somebody else's."""
+    try:
+        with open(os.path.join(RUNTIME, "player.pid")) as file:
+            pid = int(file.read().strip())
+        command = subprocess.run(["/bin/ps", "-o", "comm=", "-p", str(pid)],
+                                 capture_output=True, text=True).stdout.strip()
+        if os.path.basename(command) == "calliope-player":
+            os.killpg(pid, signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+
+
+def saved_preferences():
+    try:
+        exported = subprocess.run(["defaults", "export", PREFERENCES_DOMAIN, "-"],
+                                  capture_output=True, timeout=10).stdout
+        return plistlib.loads(exported)
+    except (OSError, subprocess.SubprocessError, ValueError, plistlib.InvalidFileException):
+        return {}
+
+
+def read_in_place():
+    """The switch in Settings > Integrations. Off, every selection opens the capsule."""
+    return saved_preferences().get("readInPlace", True) is not False
+
+
+def preferences():
+    """The voices and the speed from Settings, for a reader that cannot open them itself."""
+    saved = saved_preferences()
+    side = "mac" if LOCAL or not CALLIOPE_URL else "calliope"
+    voices = {code: "%s/%s" % (side, name) for code, name in STANDARD_VOICES.items()}
+    chosen = saved.get("voices")
+    if isinstance(chosen, dict):
+        voices.update((code, ref) for code, ref in chosen.items()
+                      if isinstance(ref, str) and ref.partition("/")[0] in ("mac", "calliope"))
+    speed = saved.get("speed")
+    return {"voices": voices, "speed": speed if isinstance(speed, (int, float)) and 0.5 <= speed <= 4 else 1.0}
+
+
+# THE ONE BROWSER ORIGIN THAT MAY ASK: Calliope's own extension. Its id is the hash of the public
+# key in its manifest, so it is the same on every Mac, and a page cannot claim it -- the browser
+# writes Origin, not the page. It may speak and nothing more: not read the jobs, not delete them.
+EXTENSION_ORIGIN = "chrome-extension://pgmflckikndbffggaifndkfjlmihaedi"
+EXTENSION_ROUTES = re.compile(r"/(?:v1/audio/speech|preferences|integrations(?:/[a-z]+)?)")
 
 
 class RequestBody:
@@ -770,10 +955,24 @@ class Handler(BaseHTTPRequestHandler):
         # EVERY ROUTE, NOT ONLY SPEECH. A GET is not harmless here: /jobs/{id}
         # can be deleted, and /calliope/test spends a synthesis on the server.
         # Only /health is left open, because it says nothing but "up".
-        if self.headers.get("Origin"):
+        origin = self.headers.get("Origin")
+        ours = origin == EXTENSION_ORIGIN and EXTENSION_ROUTES.fullmatch(path)
+        # A PAGE'S <img> SENDS NO ORIGIN, only Sec-Fetch-Site, and it reached the readers' line:
+        # measured in Chromium, one image registered a reader that was not there. And a name that a
+        # page points at this address makes it same-origin, which only Host gives away.
+        elsewhere = self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
+        host = (self.headers.get("Host") or "").rpartition(":")[0]
+        renamed = path.startswith(("/integrations", "/preferences")) and host not in ("127.0.0.1", "localhost")
+        if not ours and (origin or elsewhere or renamed):
             return self.refuse(403, "browser_not_allowed",
                                "this server answers local programs, not web pages")
+        # WAITING IS NOT USE. A reader polls for as long as its browser is open, and counting that
+        # would keep a proxy nobody is speaking through alive for ever.
+        if path == "/integrations" or path.startswith("/integrations/"):
+            return self.integrations(method, path)
         LAST_REQUEST[0] = time.time()
+        if path == "/preferences" and method in ("GET", "POST"):
+            return self.preferences(method)
         if method == "GET" and path == "/status":
             return self.answer(self.status())
         if method == "GET" and path == "/v1/models":
@@ -788,6 +987,71 @@ class Handler(BaseHTTPRequestHandler):
         if timeout is not None:
             return self.forward_raw(method, path, timeout)
         return self.refuse(404, "not_found", "nothing answers %s %s here" % (method, path))
+
+    def small_body(self):
+        """A JSON object of a few hundred bytes, or {} when there is none."""
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 <= length <= 65536:
+            raise ValueError("the body is too long")
+        body = json.loads(self.rfile.read(length) or b"{}")
+        if not isinstance(body, dict):
+            raise ValueError("the body is not a JSON object")
+        return body
+
+    def hung_up(self):
+        try:
+            return (bool(select.select([self.connection], [], [], 0)[0])
+                    and self.connection.recv(1, socket.MSG_PEEK) == b"")
+        except OSError:
+            return True
+
+    def integrations(self, method, path):
+        if method == "GET" and path == "/integrations":
+            return self.answer({"apps": READERS.apps()})
+        if method == "GET" and path == "/integrations/next":
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            app, client = query.get("app", [""])[0], query.get("client", [""])[0]
+            if not app or not client:
+                return self.refuse(400, "invalid_request", "app and client are required")
+            command = READERS.next(client, app, gone=self.hung_up)
+            return None if command is None else self.answer(command)
+        if method != "POST":
+            return self.refuse(404, "not_found", "nothing answers %s %s here" % (method, path))
+        try:
+            body = self.small_body()
+        except ValueError as error:
+            return self.refuse(400, "invalid_request", str(error))
+        if path == "/integrations/speak":
+            return self.answer({"taken": read_in_place() and READERS.speak(body.get("app"))})
+        if path == "/integrations/answer":
+            go = READERS.answer(body.get("id"), body.get("client"), body.get("taken") is True)
+            if go:
+                stop_player()
+            return self.answer({"go": go})
+        if path == "/integrations/started":
+            READERS.tell_to_stop(but=body.get("client"))
+            READERS.reading = body.get("client")
+            stop_player()
+            return self.answer({})
+        if path == "/integrations/finished":
+            if READERS.reading == body.get("client"):
+                READERS.reading = None
+            return self.answer({})
+        if path == "/integrations/stop":
+            return self.answer({"asked": READERS.tell_to_stop()})
+        return self.refuse(404, "not_found", "nothing answers %s %s here" % (method, path))
+
+    def preferences(self, method):
+        if method == "POST":
+            try:
+                speed = self.small_body().get("speed")
+                if not isinstance(speed, (int, float)) or not 0.5 <= speed <= 4:
+                    raise ValueError("speed is a number from 0.5 to 4")
+            except ValueError as error:
+                return self.refuse(400, "invalid_request", str(error))
+            subprocess.run(["defaults", "write", PREFERENCES_DOMAIN, "speed", "-float", str(speed)],
+                           capture_output=True, timeout=10)
+        self.answer(preferences())
 
     def status(self):
         return {"port": PORT,

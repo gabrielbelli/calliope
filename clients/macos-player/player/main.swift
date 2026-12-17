@@ -3,8 +3,9 @@
 // across each word as it is spoken.
 //
 // Build and install: ../install.sh
-// Usage: calliope-player <text-file> [--reader] [--voice mac/<name>|calliope/<name>]
-//        (the file is deleted once read)
+// Usage: calliope-player <file> [--reader] [--voice mac/<name>|calliope/<name>]
+//        (the file is deleted once read: plain text, Markdown as .md, or the .json the daemon and
+//        the command write, {"text", "html", "rtf", "markdown"} -- see document.swift)
 //
 // Speaks the same contract as services/tts: POST /v1/audio/speech with response_format "pcm",
 // to the local server (server/server.py), which it starts on demand.
@@ -55,16 +56,6 @@ var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMoti
 
 // MARK: - Text
 
-/// One synthesis request. Its words keep their place in the full text, so the reader can
-/// underline them where they sit — paragraphs, line breaks and all.
-struct Chunk {
-    let text: String
-    /// Whitespace-separated, exactly as the server splits `input` for X-Word-Timings.
-    let words: [String]
-    /// UTF-16 ranges of `words` in the full text.
-    let wordRanges: [NSRange]
-}
-
 struct WordTiming {
     let start: Double
     let end: Double
@@ -78,59 +69,6 @@ func detectLanguage(_ text: String) -> Language {
         return english
     }
     return languages.first { $0.recognizer == best.key.rawValue } ?? english
-}
-
-/// Sentences, with long ones broken at clause punctuation: the first audio arrives sooner and
-/// no request carries a whole paragraph.
-func splitIntoChunks(_ text: String, language: Language) -> [Chunk] {
-    let full = text as NSString
-    let tokenizer = NLTokenizer(unit: .sentence)
-    tokenizer.string = text
-    tokenizer.setLanguage(NLLanguage(rawValue: language.recognizer))
-    var chunks: [Chunk] = []
-    tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
-        chunks.append(contentsOf: groupWords(wordRanges(in: full, range: NSRange(range, in: text)), of: full))
-        return true
-    }
-    return chunks
-}
-
-func wordRanges(in text: NSString, range: NSRange) -> [NSRange] {
-    var ranges: [NSRange] = []
-    var start: Int?
-    for offset in range.location..<NSMaxRange(range) {
-        let isSpace = Unicode.Scalar(text.character(at: offset)).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
-        if isSpace {
-            if let wordStart = start { ranges.append(NSRange(location: wordStart, length: offset - wordStart)) }
-            start = nil
-        } else if start == nil {
-            start = offset
-        }
-    }
-    if let wordStart = start { ranges.append(NSRange(location: wordStart, length: NSMaxRange(range) - wordStart)) }
-    return ranges
-}
-
-func groupWords(_ ranges: [NSRange], of text: NSString, limit: Int = 140) -> [Chunk] {
-    var chunks: [Chunk] = []
-    var current: [NSRange] = []
-    func flush() {
-        guard let first = current.first, let last = current.last else { return }
-        let words = current.map { text.substring(with: $0) }
-        if words.contains(where: { $0.rangeOfCharacter(from: .alphanumerics) != nil }) {
-            let span = NSRange(location: first.location, length: NSMaxRange(last) - first.location)
-            chunks.append(Chunk(text: text.substring(with: span), words: words, wordRanges: current))
-        }
-        current = []
-    }
-    for range in ranges {
-        current.append(range)
-        let length = NSMaxRange(range) - current[0].location
-        let atClauseEnd = text.substring(with: range).last.map { ",;:".contains($0) } ?? false
-        if (atClauseEnd && length >= limit / 2) || length >= limit { flush() }
-    }
-    flush()
-    return chunks
 }
 
 /// The fallback for a reply whose X-Word-Timings the player cannot use — absent, or with a pair
@@ -200,6 +138,16 @@ func launchLocalServer() {
     try? process.run()
 }
 
+/// One reader at a time, wherever it is: a page or a note being read aloud in place stops when
+/// the capsule starts. Nobody waits for the answer; a proxy with no reader connected has nobody
+/// to tell.
+func stopReadingInPlace() {
+    var request = URLRequest(url: URL(string: localServerURL + "/integrations/stop")!)
+    request.httpMethod = "POST"
+    request.timeoutInterval = 2
+    URLSession.shared.dataTask(with: request).resume()
+}
+
 struct Speech {
     let buffer: AVAudioPCMBuffer
     let timings: [WordTiming]
@@ -236,9 +184,12 @@ func synthesise(_ chunk: Chunk, voice: Voice, completion: @escaping (Speech?, St
         let http = response as? HTTPURLResponse
         if let data, http?.statusCode == 200 {
             let frames = data.count / MemoryLayout<Int16>.size
-            if frames > 0, let pcm = AVAudioPCMBuffer(pcmFormat: audioFormat, frameCapacity: AVAudioFrameCount(frames)) {
-                pcm.frameLength = AVAudioFrameCount(frames)
+            let silence = Int(chunk.pause * audioFormat.sampleRate)
+            if frames > 0, let pcm = AVAudioPCMBuffer(pcmFormat: audioFormat,
+                                                      frameCapacity: AVAudioFrameCount(frames + silence)) {
+                pcm.frameLength = AVAudioFrameCount(frames + silence)
                 let samples = pcm.floatChannelData![0]
+                for frame in frames..<(frames + silence) { samples[frame] = 0 }
                 data.withUnsafeBytes { raw in
                     for frame in 0..<frames {
                         let value = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: frame * 2, as: Int16.self))
@@ -267,7 +218,7 @@ struct ReadingPosition {
 }
 
 final class Player {
-    let text: String
+    let passage: Passage
     let chunks: [Chunk]
     let voice: Voice
     private(set) var isPaused = false
@@ -292,8 +243,8 @@ final class Player {
     private var bufferStartSample: AVAudioFramePosition = 0  // node timeline position where the current chunk began
     private var spokenWord = -1
 
-    init(text: String, chunks: [Chunk], voice: Voice) {
-        self.text = text
+    init(passage: Passage, chunks: [Chunk], voice: Voice) {
+        self.passage = passage
         self.chunks = chunks
         self.voice = voice
         let saved = settings.float(forKey: "speed")
@@ -374,6 +325,7 @@ final class Player {
 
     private func becomeReady() {
         serverReady = true
+        stopReadingInPlace()
         playCurrent()
     }
 
@@ -499,12 +451,10 @@ final class ReaderTextView: NSTextView {
     }
 }
 
-/// The selection exactly as it was selected — paragraphs and line breaks intact — at one size.
+/// The selection as it was formatted: headings, lists, quotes, tables and code (document.swift).
 /// Words already read are bright and the rest dimmed; an underline sweeps across the word being
 /// spoken; the current line is kept in the middle; clicking a sentence jumps to it.
 final class ReaderView: NSView {
-    private static let font = NSFont.systemFont(ofSize: 17, weight: .medium)
-
     var onJump: ((Int) -> Void)?
     private let chunks: [Chunk]
     private let scrollView = NSScrollView()
@@ -516,20 +466,18 @@ final class ReaderView: NSView {
     private var shownWord = Int.min
     private var followedLine: CGFloat = -1
 
-    init(text: String, chunks: [Chunk], width: CGFloat, height: CGFloat) {
+    init(passage: Passage, chunks: [Chunk], width: CGFloat, height: CGFloat) {
         self.chunks = chunks
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
         wantsLayer = true
 
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 3
-        paragraph.paragraphSpacing = 8
         let shadow = NSShadow()
         shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
         shadow.shadowBlurRadius = 3
-        textView.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
-            .font: Self.font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph, .shadow: shadow,
-        ]))
+        let drawn = NSMutableAttributedString(attributedString: passage.drawn)
+        drawn.addAttributes([.foregroundColor: NSColor.secondaryLabelColor, .shadow: shadow],
+                            range: NSRange(location: 0, length: drawn.length))
+        textView.textStorage?.setAttributedString(drawn)
         textView.isEditable = false
         textView.isSelectable = false
         textView.drawsBackground = false
@@ -693,7 +641,7 @@ final class ControlPanel: NSPanel {
 
     init(player: Player) {
         self.player = player
-        reader = ReaderView(text: player.text, chunks: player.chunks, width: Self.expandedWidth, height: Self.readerHeight)
+        reader = ReaderView(passage: player.passage, chunks: player.chunks, width: Self.expandedWidth, height: Self.readerHeight)
         super.init(contentRect: NSRect(x: 0, y: 0, width: 320, height: Self.rowHeight),
                    styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
         isFloatingPanel = true
@@ -916,25 +864,27 @@ while let argument = rest.popFirst() {
     default: if path == nil { path = argument }
     }
 }
-guard let path, let rawText = try? String(contentsOfFile: path, encoding: .utf8) else {
+guard let path, var selected = Selected(contentsOf: path) else {
     FileHandle.standardError.write(Data(
-        "usage: calliope-player <text-file> [--reader] [--voice mac/<name>|calliope/<name>]\n".utf8))
+        "usage: calliope-player <file> [--reader] [--voice mac/<name>|calliope/<name>]\n".utf8))
     exit(2)
 }
 // Selections can arrive decomposed ("e" + U+0301); espeak drops a lone combining mark,
 // which turns "é" into "e" and changes the word. Precompose before anything else sees it.
-let text = rawText.precomposedStringWithCanonicalMapping
+selected.text = selected.text.precomposedStringWithCanonicalMapping
+selected.html = selected.html?.precomposedStringWithCanonicalMapping
 try? FileManager.default.removeItem(atPath: path)
 
-let spokenLanguage = detectLanguage(text)
+let passage = Passage(selected)
+let spokenLanguage = detectLanguage(passage.prose)
 let voice = voiceFor(spokenLanguage, preferences: Preference.voices, macOn: Preference.macOn,
                      calliopeOn: Preference.calliopeOn, forced: forcedVoice)
-let chunks = splitIntoChunks(text, language: spokenLanguage)
+let chunks = passage.chunks(language: spokenLanguage)
 guard !chunks.isEmpty else { exit(0) }
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let player = Player(text: text, chunks: chunks, voice: voice)
+let player = Player(passage: passage, chunks: chunks, voice: voice)
 let panel = ControlPanel(player: player)
 player.panel = panel
 panel.restoreReader(forced: forceReader)

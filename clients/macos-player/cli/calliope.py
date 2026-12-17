@@ -1,6 +1,6 @@
 """calliope: speak, save, transcribe and translate from a terminal, through the Calliope app.
 
-    calliope speak [TEXT... | -f FILE | -] [--markdown|--plain] [--reader] [--voice REF] [--wait]
+    calliope speak [TEXT... | -f FILE | -] [--markdown|--plain|--selection] [--reader] [--voice REF] [--app ID] [--wait]
     calliope stop
     calliope save  [TEXT... | -f FILE | -] -o OUT|- [--format F] [--voice REF|NAME] [--model M]
                    [--language xx]
@@ -710,9 +710,9 @@ def resolve_voice(args, port):
 
 # --------------------------------------------------------------------------- the input --
 
-def gather_text(args):
-    """The text to speak or save, converted from Markdown when it is Markdown."""
-    markdown = False
+def read_input(args):
+    """(the text as given, whether it is Markdown): True, False, or None when nobody said."""
+    markdown = None
     if args.file and args.text:
         raise CalliopeError("give the text or -f FILE, not both")
     if args.file == "-" or args.text == ["-"]:
@@ -723,7 +723,7 @@ def gather_text(args):
                 text = f.read()
         except OSError as exc:
             raise CalliopeError("cannot read %s: %s" % (args.file, exc.strerror or exc))
-        markdown = os.path.splitext(args.file)[1].lower() in (".md", ".markdown")
+        markdown = True if os.path.splitext(args.file)[1].lower() in (".md", ".markdown") else None
     elif args.text:
         text = " ".join(args.text)
     else:
@@ -732,8 +732,44 @@ def gather_text(args):
         markdown = False
     elif args.markdown:
         markdown = True
+    return text, markdown
+
+
+def gather_text(args):
+    """The text to save as audio, converted from Markdown when it is Markdown."""
+    text, markdown = read_input(args)
     return markdown_to_speech(text) if markdown else text.strip()
 
+
+def selection_body(args):
+    """What the player is handed (player/document.swift): the source, not a flattened copy.
+
+    THE PLAYER READS THE MARKDOWN, because it shows it: headings, lists and tables as they are
+    meant, where this used to send the words alone.
+    """
+    text, markdown = read_input(args)
+    if args.selection:
+        try:
+            given = json.loads(text)
+            body = {"text": str(given.get("text") or "")}
+        except (ValueError, AttributeError) as exc:
+            raise CalliopeError("--selection takes a JSON object with text and html: %s" % exc)
+        if isinstance(given.get("html"), str):
+            body["html"] = given["html"]
+        return body
+    body = {"text": text.strip("\n") if markdown else text.strip()}
+    if markdown is not None:
+        body["markdown" if markdown else "plain"] = True
+    return body
+
+
+def read_in_place(app):
+    """Whether `app` has a reader of its own that took the selection. Never starts the proxy:
+    with none running, no reader is connected to it."""
+    try:
+        return send_json(proxy_port(), "POST", "/integrations/speak", {"app": app}, timeout=3).get("taken") is True
+    except CalliopeError:
+        return False
 
 def read_audio(name):
     """(filename, an open file to read, its size) for an audio file, or "-" for standard input.
@@ -785,21 +821,24 @@ def stop_current():
 
 
 def cmd_speak(args):
-    text = gather_text(args)
+    body = selection_body(args)
     ref = None
     if args.voice:
         ref = args.voice if split_ref(args.voice)[0] else resolve_bare(args.voice, ensure_proxy())
+    if args.app and body["text"].strip() and read_in_place(args.app):
+        return 0
     if not os.access(PLAYER, os.X_OK):
         raise CalliopeError("the player is missing: is Calliope.app installed at %s?" % APP)
     # STOPPED BEFORE THE EMPTY CHECK, as the OpenClip action always has: Speak with nothing
     # selected is how the menu says "stop".
     stop_current()
-    if not text:
+    if not body["text"].strip():
+        stop_readers()
         raise CalliopeError("No text to speak")
     os.makedirs(QUEUE_DIR, exist_ok=True)
-    path = os.path.join(QUEUE_DIR, "%s.txt" % uuid.uuid4())
+    path = os.path.join(QUEUE_DIR, "%s.json" % uuid.uuid4())
     with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+        json.dump(body, f, ensure_ascii=False)
     argv = [PLAYER, path]
     if args.reader:
         argv.append("--reader")
@@ -823,8 +862,17 @@ def cmd_speak(args):
         return 130
 
 
+def stop_readers():
+    """Stop what is being read in a page or a note; True when something was."""
+    try:
+        return send_json(proxy_port(), "POST", "/integrations/stop", {}, timeout=3).get("asked") is True
+    except CalliopeError:
+        return False
+
+
 def cmd_stop(args):
-    print("Stopped." if stop_current() else "Nothing is playing.")
+    stopped = [stop_current(), stop_readers()]
+    print("Stopped." if any(stopped) else "Nothing is playing.")
     return 0
 
 
@@ -1889,6 +1937,11 @@ def build_parser():
     speak.add_argument("--reader", action="store_true", help="open the reader with the text")
     speak.add_argument("--voice", metavar="REF", help="a voice such as mac/af_heart")
     speak.add_argument("--wait", action="store_true", help="return when the speaking ends")
+    speak.add_argument("--app", metavar="BUNDLE_ID",
+                       help="the application the text is selected in: with a Calliope reader of "
+                            "its own, it reads the selection in place")
+    speak.add_argument("--selection", action="store_true",
+                       help='the input is JSON, {"text": ..., "html": ...}: a selection with its formatting')
     speak.set_defaults(run=cmd_speak)
 
     stop = commands.add_parser("stop", help="stop the player")

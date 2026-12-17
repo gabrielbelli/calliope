@@ -1,0 +1,9 @@
+{
+  "id": "calliope-reader",
+  "name": "Calliope",
+  "version": "0.3.0",
+  "minAppVersion": "1.5.0",
+  "description": "Reads a selection or a note aloud with Calliope on this Mac, marking each word in the note as it is spoken.",
+  "author": "Gabriel Belli",
+  "isDesktopOnly": true
+}

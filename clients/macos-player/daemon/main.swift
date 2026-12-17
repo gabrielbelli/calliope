@@ -394,12 +394,32 @@ enum Selection {
         return text
     }
 
-    static func read(completion: @escaping (String?) -> Void) {
+    /// The selection, in each form the application offers it (player/document.swift reads them).
+    struct Content {
+        var text: String
+        var html: String?
+        var rtf: Data?
+    }
+
+    /// The longest selection taken from accessibility alone.
+    private static let phrase = 80
+
+    /// MORE THAN A PHRASE IS WORTH A COPY. Accessibility answers with bare text, and the headings,
+    /// lists and tables of a selection exist only on the pasteboard. The clipboard is left alone for
+    /// a phrase -- and when the copy brings nothing, what accessibility said is what is read.
+    ///
+    /// THE ABSENCE OF LINE BREAKS PROVES NOTHING. Chromium joins the blocks of a page without any:
+    /// measured in Brave, a paragraph and the list under it came as one line of 701 characters,
+    /// "on your LAN:\u{2022} Power on/off". So the length decides, as well as the breaks.
+    static func read(completion: @escaping (Content?) -> Void) {
         guard isPermitted else { completion(nil); return }
 
-        if let text = readViaAccessibility() {
-            Log.write("selection: accessibility, \(text.count) characters")
-            completion(text)
+        let accessible = readViaAccessibility()
+        // A bullet inside the line is a list that was joined up.
+        if let accessible, accessible.count <= phrase, !accessible.contains("\u{2022}"),
+           !accessible.trimmingCharacters(in: .whitespacesAndNewlines).contains(where: \.isNewline) {
+            Log.write("selection: accessibility, \(accessible.count) characters")
+            completion(Content(text: accessible))
             return
         }
 
@@ -427,18 +447,47 @@ enum Selection {
         func poll() {
             waited += 0.04
             if board.changeCount != before || waited >= 0.6 {
-                let text = board.string(forType: .string)
                 let copied = board.changeCount != before
+                var content = accessible.map { Content(text: $0) }
+                if copied, let text = board.string(forType: .string), !text.isEmpty {
+                    content = Content(text: text, html: board.string(forType: .html), rtf: board.data(forType: .rtf))
+                }
                 restore(saved)
                 Log.write(copied
-                    ? "selection: pasteboard, \(text?.count ?? 0) characters"
+                    ? "selection: pasteboard, \(content?.text.count ?? 0) characters"
+                        + (content?.html != nil ? ", html" : "") + (content?.rtf != nil ? ", rtf" : "")
+                    : accessible != nil ? "selection: accessibility, and Command-C copied nothing"
                     : "selection: nothing -- no accessible selection and Command-C copied nothing")
-                completion(copied ? text : nil)
+                if !copied, let accessible { catchLateCopy(of: accessible, saved) }
+                completion(content)
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: poll)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: poll)
+    }
+
+    /// A copy that lands after the wait was given up would stay on the clipboard. Known by its
+    /// text, because the next thing on the pasteboard may well be the owner's own.
+    private static func catchLateCopy(of text: String, _ saved: [[NSPasteboard.PasteboardType: Data]]) {
+        func letters(_ value: String) -> String { String(value.filter { $0.isLetter || $0.isNumber }.prefix(60)) }
+        let board = NSPasteboard.general
+        var seen: Int?
+        var looks = 0
+        func look() {
+            guard !isReading else { return }
+            looks += 1
+            if let seen, board.changeCount != seen {
+                if let late = board.string(forType: .string), letters(late) == letters(text) {
+                    Log.write("selection: the copy came late; clipboard put back")
+                    restore(saved)
+                }
+                return
+            }
+            seen = board.changeCount
+            if looks < 20 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: look) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: look)   // after restore()
     }
 
     private static func postCommandC() {
@@ -495,15 +544,18 @@ final class Speaker {
 
     var isSpeaking: Bool { current?.isRunning == true }
 
-    func speak(_ text: String) {
+    func speak(_ selection: Selection.Content) {
         stop()
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !selection.text.allSatisfy(\.isWhitespace) else { return }
+        var body = ["text": selection.text]
+        body["html"] = selection.html
+        body["rtf"] = selection.rtf?.base64EncodedString()
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
 
         let queue = runtimeURL.appendingPathComponent("queue")
         try? FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
-        let file = queue.appendingPathComponent(UUID().uuidString + ".txt")
-        guard (try? trimmed.write(to: file, atomically: true, encoding: .utf8)) != nil else { return }
+        let file = queue.appendingPathComponent(UUID().uuidString + ".json")
+        guard (try? data.write(to: file, options: .atomic)) != nil else { return }
 
         let player = playerURL
         guard FileManager.default.isExecutableFile(atPath: player.path) else { return }
@@ -648,6 +700,11 @@ final class Daemon: NSObject, NSApplicationDelegate {
             + (Selection.isPermitted ? "granted" : "NOT granted"))
         server.start()
         hotkey = Hotkey { [weak self] in self?.speakSelection() }
+        // After the hotkey and off the main thread: a vault can be on a disk that is asleep.
+        DispatchQueue.global(qos: .utility).async {
+            let problems = InAppReaders.refresh()
+            DispatchQueue.main.async { problems.forEach { Log.write("readers: \($0)") } }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -768,20 +825,36 @@ final class Daemon: NSObject, NSApplicationDelegate {
     }()
 
     @objc private func speakSelection() {
-        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown"
-        Log.write("hotkey pressed, frontmost is \(front)")
+        let front = NSWorkspace.shared.frontmostApplication
+        Log.write("hotkey pressed, frontmost is \(front?.localizedName ?? "unknown")")
+        guard let app = front?.bundleIdentifier else { return speakInCapsule() }
+        // THE APPLICATION'S OWN READER FIRST. The proxy answers at once when that application has
+        // none, so this costs the others a loopback round trip and nothing else.
+        Proxy.post("/integrations/speak", ["app": app], timeout: 2) { [weak self] body in
+            if body?["taken"] as? Bool == true {
+                Log.write("read in place by \(app)")
+            } else {
+                self?.speakInCapsule()
+            }
+        }
+    }
+
+    private func speakInCapsule() {
         guard Selection.isPermitted else {
             Log.write("no Accessibility permission; asking")
             Selection.requestPermission()
             return
         }
-        Selection.read { [weak self] text in
-            guard let text, !text.isEmpty else { return }
-            self?.speaker.speak(text)
+        Selection.read { [weak self] selection in
+            guard let selection else { return }
+            self?.speaker.speak(selection)
         }
     }
 
-    @objc private func stopSpeaking() { speaker.stop() }
+    @objc private func stopSpeaking() {
+        speaker.stop()
+        Proxy.post("/integrations/stop", [:], timeout: 2) { _ in }
+    }
 
     /// THE SAME KEY THE PLAYER ALREADY READS, in the same suite. The speed is
     /// the player's setting and always was; the daemon only offers a second

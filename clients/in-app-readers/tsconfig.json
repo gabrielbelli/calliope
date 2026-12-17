@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "target": "es2023", "module": "esnext", "moduleResolution": "bundler", "lib": ["es2023", "dom", "dom.iterable"],
+    "types": ["chrome", "node"], "strict": true, "noUncheckedIndexedAccess": true, "noImplicitOverride": true,
+    "allowImportingTsExtensions": true, "noEmit": true, "skipLibCheck": true, "verbatimModuleSyntax": true
+  },
+  "include": ["src"]
+}

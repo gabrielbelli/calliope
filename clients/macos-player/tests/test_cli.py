@@ -873,12 +873,12 @@ def test_speak_queues_the_text_and_starts_the_player(app):
     assert result.returncode == 0, result.stderr
     [(args, text)] = app.calls()
     queued = args.split()[0]
-    assert re.fullmatch(re.escape(str(app.runtime.resolve() / "queue")) + r"/[0-9a-f-]{36}\.txt", queued)
-    assert text == "Hello there"
+    assert re.fullmatch(re.escape(str(app.runtime.resolve() / "queue")) + r"/[0-9a-f-]{36}\.json", queued)
+    assert json.loads(text) == {"text": "Hello there"}
     assert (app.home / "interpreter").read_text() == "bundled\n"
 
 
-def test_speak_passes_the_reader_and_the_voice_and_converts_markdown(app, tmp_path):
+def test_speak_passes_the_reader_the_voice_and_the_markdown_itself(app, tmp_path):
     note = tmp_path / "note.md"
     note.write_text("## Plan\n\n- [link](https://example.com) one\n")
 
@@ -887,12 +887,74 @@ def test_speak_passes_the_reader_and_the_voice_and_converts_markdown(app, tmp_pa
     assert result.returncode == 0, result.stderr
     [(args, text)] = app.calls()
     assert args.split()[1:] == ["--reader", "--voice", "mac/bf_emma"]
-    assert text == "Plan.\n\nlink one."
+    assert json.loads(text) == {"text": "## Plan\n\n- [link](https://example.com) one", "markdown": True}
 
 
 def test_speak_reads_standard_input_as_it_is(app):
     assert app.run("speak", "-", input="# not a heading\n\nkept\n").returncode == 0
-    assert app.calls()[0][1] == "# not a heading\n\nkept"
+    assert json.loads(app.calls()[0][1]) == {"text": "# not a heading\n\nkept"}
+
+
+def test_speak_says_so_when_the_text_is_not_to_be_taken_for_markdown(app):
+    assert app.run("speak", "--plain", "# kept").returncode == 0
+    assert json.loads(app.calls()[0][1]) == {"text": "# kept", "plain": True}
+
+
+def test_a_selection_keeps_its_formatting(app):
+    selection = {"text": "Title body", "html": "<h1>Title</h1><p>body</p>"}
+    assert app.run("speak", "-", "--selection", input=json.dumps(selection)).returncode == 0
+    assert json.loads(app.calls()[0][1]) == selection
+
+    result = app.run("speak", "-", "--selection", input="not json")
+    assert result.returncode == 1 and "--selection takes a JSON object" in result.stderr
+
+
+class StandInReaders(BaseHTTPRequestHandler):
+    """The proxy's two routes for the in-app readers, with a reader in one application."""
+    asked = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.asked.append((self.path, body))
+        answer = json.dumps({"taken": body.get("app") == "md.obsidian", "asked": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+    def log_message(self, *_):
+        pass
+
+
+@pytest.fixture
+def readers(app):
+    StandInReaders.asked = []
+    server = ThreadingHTTPServer(("127.0.0.1", int(app.env["CALLIOPE_PORT"])), StandInReaders)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    yield StandInReaders.asked
+    server.shutdown()
+    server.server_close()
+
+
+def test_an_application_with_its_own_reader_reads_the_selection(app, readers):
+    assert app.run("speak", "--app", "md.obsidian", "hello").returncode == 0
+    assert readers == [("/integrations/speak", {"app": "md.obsidian"})]
+    assert not (app.runtime / "queue").exists(), "the capsule was opened as well"
+
+
+def test_an_application_without_one_gets_the_capsule(app, readers):
+    assert app.run("speak", "--app", "com.apple.TextEdit", "hello").returncode == 0
+    assert json.loads(app.calls()[0][1]) == {"text": "hello"}
+
+
+def test_speak_with_nothing_selected_stops_the_readers(app, readers):
+    assert app.run("speak", "-", input=" ").returncode == 1
+    assert readers == [("/integrations/stop", {})]
+
+
+def test_stop_stops_the_readers_too(app, readers):
+    assert app.run("stop").stdout == "Stopped.\n"
+    assert readers == [("/integrations/stop", {})]
 
 
 def test_a_new_speak_stops_the_player_that_is_speaking(app):
@@ -981,10 +1043,13 @@ def test_the_openclip_action_hands_the_selection_to_the_command(app, tmp_path):
     action = openclip_action(tmp_path, app.root)
 
     result = subprocess.run([sys.executable, str(action)], capture_output=True, text=True,
-                            env={**app.env, "OPENCLIP_TEXT": "Selected *text*"}, timeout=30)
+                            env={**app.env, "OPENCLIP_TEXT": "Selected text",
+                                 "OPENCLIP_HTML": "<p>Selected <b>text</b></p>",
+                                 "OPENCLIP_BUNDLE_ID": "com.apple.Safari"}, timeout=30)
 
     assert json.loads(result.stdout) == {"type": "success"}
-    assert app.calls()[0][1] == "Selected *text*"
+    assert json.loads(app.calls()[0][1]) == {"text": "Selected text",
+                                             "html": "<p>Selected <b>text</b></p>"}
 
 
 def test_the_openclip_action_reports_an_empty_selection(app, tmp_path):

@@ -264,6 +264,10 @@ def proxy(monkeypatch, tmp_path):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         module.MODELS = str(models)
+        # NEVER THE OWNER'S: a reader that starts stops the player whose pid is written there.
+        module.RUNTIME = str(tmp_path)
+        # Nor the owner's settings: a switch they turned off would decide what passes here.
+        module.PREFERENCES_DOMAIN = "com.gabrielbelli.calliope-no-such-suite"
         diary = tmp_path / ("engine-%d.log" % len(started))
         module.ENGINE.command = [sys.executable, str(fake), str(diary)]
         server = ThreadingHTTPServer(("127.0.0.1", 0), module.Handler)

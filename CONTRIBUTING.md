@@ -16,6 +16,7 @@ run the tests, and send a change.
 | `services/satellites` | The hub the satellite nodes connect to |
 | `packages/common` | What the services share: scopes, logging, the run log |
 | `clients/macos-player` | The Mac app and the `calliope` command |
+| `clients/in-app-readers` | The browser extension and the Obsidian plugin the Mac app installs |
 | `clients/home-assistant` | The Home Assistant integration |
 | `clients/pi-satellite`, `clients/korvo-satellite` | The satellite nodes |
 | `docs/architecture.md`, `docs/adr/` | How it fits together, and why it is this way |
@@ -38,6 +39,14 @@ Settings window off screen; nothing appears on screen and nothing plays:
 
 ```bash
 python3 -m pytest clients/macos-player/tests -q
+```
+
+The in-app readers are TypeScript, and what they build to is committed, so that
+installing the Mac app needs no Node. Run `npm run build` after a change there;
+CI refuses a `dist/` that does not match its source:
+
+```bash
+cd clients/in-app-readers && npm ci && npm run typecheck && npm test && npm run build
 ```
 
 The web page's browser tests run one headless browser at a time behind a lock,

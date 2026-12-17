@@ -234,6 +234,26 @@ jobs:
           python -m pip install --force-reinstall --no-deps './packages/common'
           test -x "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')/voice-entrypoint.sh"
 
+  # -------------------------------------------------- the in-app readers --
+  #
+  # The Mac app carries what these build to, and dist/ is committed so that
+  # installing it needs no Node. The last step is what keeps the two the same.
+  in-app-readers:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: clients/in-app-readers
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: dist matches src
+        run: npm run build && git diff --exit-code -- dist && test -z "$(git status --porcelain -- dist)"
+
   # ------------------------------------------------------- the services --
   #
   # Five jobs rather than one matrix, because the setups differ in ways that

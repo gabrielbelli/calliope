@@ -258,6 +258,16 @@ SOFTWARE.
 
 ---
 
+### `speechify-ai/obsidian` 0.1.10 — MIT — Copyright (c) 2026 Speechify Inc
+
+The way from a note's Markdown to spoken text and back to the place of each word,
+the painting of the editor and of Reading view, and the language detector, in
+`clients/in-app-readers/src/vendor`. Its README says what each file does and what
+was changed. The licence travels beside the source and inside both built halves,
+as `LICENSE-THIRD-PARTY`.
+
+---
+
 ### `danielmiessler/SecLists` — MIT — Copyright (c) 2018 Daniel Miessler
 
 `services/gateway/app/common_passwords.txt` is SecLists'

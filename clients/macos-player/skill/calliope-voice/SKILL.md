@@ -38,7 +38,7 @@ calliope speak --reader -f /path/to/explanation.md
 ```
 
 The command returns at once and a player reads the text, with the reader window showing it.
-A `.md` file is converted to speakable prose: code, links and markup are not read.
+A `.md` file is shown formatted and read as prose: code, links and markup are not read.
 A new `speak` replaces what is playing, and `calliope stop` stops it.
 
 ## Options

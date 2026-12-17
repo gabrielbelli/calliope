@@ -42,7 +42,7 @@ def test_no_setting_can_redirect_the_player():
     # when something is added that cannot redirect, and the second assertion is
     # what enforces it.
     assert keys == {"speed", "karaoke", "voice", "voices", "macOn", "keepLoaded",
-                    "proxyPort", "calliopeOn"}
+                    "proxyPort", "calliopeOn", "readInPlace"}
     assert not [k for k in keys if any(word in k.lower()
                                        for word in ("url", "host", "server", "key", "token"))], \
         "a setting is shaped like an address or a credential"

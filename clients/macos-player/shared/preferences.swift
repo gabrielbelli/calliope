@@ -107,6 +107,7 @@ enum Preference {
     static let macKey = "macOn"
     static let keepLoadedKey = "keepLoaded"
     static let portKey = "proxyPort"
+    static let readInPlaceKey = "readInPlace"
     static let calliopeKey = "calliopeOn"
     static let defaultPort = 47815
 
@@ -144,6 +145,13 @@ enum Preference {
     static var macOn: Bool {
         get { preferences.object(forKey: macKey) as? Bool ?? true }
         set { preferences.set(newValue, forKey: macKey) }
+    }
+
+    /// On unless switched off. The proxy reads it at each request (server.py, read_in_place), so the
+    /// hotkey, OpenClip and the command obey it alike and nothing restarts.
+    static var readInPlace: Bool {
+        get { preferences.object(forKey: readInPlaceKey) as? Bool ?? true }
+        set { preferences.set(newValue, forKey: readInPlaceKey) }
     }
 
     static var keepLoaded: Bool {

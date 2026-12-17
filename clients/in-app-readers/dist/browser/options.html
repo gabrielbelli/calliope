@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Calliope</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 13px/1.5 system-ui, sans-serif; margin: 20px; max-width: 46ch; }
+  label { font-weight: 600; }
+  input { font: inherit; width: 8ch; margin: 0 8px; }
+  #status { min-height: 1.5em; }
+</style>
+<p><label for="port">Port</label><input id="port" type="number" min="1024" max="65535"></p>
+<p>The same number as in Calliope, under Settings, Local API.</p>
+<p id="status" role="status"></p>
+<script type="module" src="options.js"></script>
+</html>
