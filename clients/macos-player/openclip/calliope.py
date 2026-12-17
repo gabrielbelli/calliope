@@ -38,8 +38,14 @@ def main():
     text = os.environ.get("OPENCLIP_TEXT") or sys.stdin.read()
     # Empty text is still handed over: the command stops what is playing before it says there
     # is nothing to speak, which is what Speak with nothing selected has always done.
+    # THE SELECTION AS IT WAS FORMATTED, and the application it is in: a browser or Obsidian with
+    # Calliope's reader reads it in place, and anywhere else the capsule shows its structure.
+    selection = json.dumps({"text": text, "html": os.environ.get("OPENCLIP_HTML") or None})
+    command = [CLI, "speak", "-", "--selection"]
+    if os.environ.get("OPENCLIP_BUNDLE_ID"):
+        command += ["--app", os.environ["OPENCLIP_BUNDLE_ID"]]
     try:
-        result = subprocess.run([CLI, "speak", "-"], input=text, capture_output=True,
+        result = subprocess.run(command, input=selection, capture_output=True,
                                 text=True, timeout=30)
     except FileNotFoundError:
         return reply("Calliope is not installed at %s" % APP)

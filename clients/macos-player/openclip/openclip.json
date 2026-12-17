@@ -2,7 +2,7 @@
   "identifier": "com.gabrielbelli.calliope",
   "name": "Calliope",
   "description": "Reads the selection aloud with calliope-player: auto-detected language, a floating capsule with playback and speed controls.",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "keywords": [
     "tts",
     "speak",
@@ -24,6 +24,7 @@
         "kokoro"
       ],
       "type": "script",
+      "captureHtml": true,
       "script": "calliope.py"
     }
   ]

@@ -6,8 +6,8 @@
 # The capsule is NSGlassEffectView, which needs the macOS 26 SDK, and GitHub's
 # runners are behind. The machine that can build this is the one that uses it.
 #
-#   clients/macos-player/release.sh 0.1.0
-#   gh release create v0.2.0 dist/calliope-0.2.0-arm64.tar.gz --generate-notes
+#   clients/macos-player/release.sh 0.3.0
+#   gh release create v0.3.0 dist/calliope-0.3.0-arm64.tar.gz --generate-notes
 set -euo pipefail
 
 version="${1:?usage: release.sh <version>}"
@@ -26,10 +26,10 @@ target="$(uname -m)-apple-macos26.0"
 
 echo "==> Code"
 swiftc -O -swift-version 5 -target "$target" "$here/shared/paths.swift" "$here/shared/mark.swift" \
-    "$here/shared/preferences.swift" "$here/daemon/main.swift" "$here/daemon/settings.swift" \
+    "$here/shared/preferences.swift" "$here/daemon/main.swift" "$here/daemon/settings.swift" "$here/daemon/readers.swift" \
     -o "$contents/MacOS/calliope-daemon"
 swiftc -O -swift-version 5 -target "$target" "$here/shared/paths.swift" \
-    "$here/shared/preferences.swift" "$here/player/main.swift" "$here/player/defaults.swift" \
+    "$here/shared/preferences.swift" "$here/player/main.swift" "$here/player/document.swift" "$here/player/defaults.swift" \
     -o "$helper/MacOS/calliope-player"
 install -m 0644 "$here/server/server.py" "$contents/Resources/server.py"
 
@@ -54,6 +54,9 @@ cp -R "$here/skill" "$contents/Resources/skill"
 mkdir -p "$contents/Resources/openclip"
 install -m 0644 "$here/openclip/openclip.json" "$here/openclip/icon.svg" \
     "$here/openclip/calliope.py" "$contents/Resources/openclip/"
+# Built already (clients/in-app-readers/dist), so that installing needs no Node.
+mkdir -p "$contents/Resources/readers"
+cp -R "$here/../in-app-readers/dist/browser" "$here/../in-app-readers/dist/obsidian" "$contents/Resources/readers/"
 
 # SEALED IN, NEVER WRITTEN TO. A cask installs the .app and nothing else, so
 # anything the app needs at runtime has to be inside it: an interpreter it does

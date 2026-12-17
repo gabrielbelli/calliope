@@ -102,11 +102,11 @@ services:
   # floating tag. With pull_policy: always that made a redeploy for an
   # unrelated reason silently swap the running build -- in either direction.
   #
-  # A version here means `git checkout v0.2.0` gives you the stack that is
+  # A version here means `git checkout v0.3.0` gives you the stack that is
   # running. Raising it is a deliberate edit, which is the point.
   voice-gateway:
     container_name: voice-gateway
-    image: ghcr.io/gabrielbelli/calliope-gateway:v0.2.0
+    image: ghcr.io/gabrielbelli/calliope-gateway:v0.3.0
     pull_policy: always
     restart: unless-stopped
     ports:
@@ -335,7 +335,7 @@ services:
 
   stt-stack:
     container_name: stt-stack
-    image: ghcr.io/gabrielbelli/calliope-stt:v0.2.0
+    image: ghcr.io/gabrielbelli/calliope-stt:v0.3.0
     pull_policy: always
     restart: unless-stopped
     expose:
@@ -428,7 +428,7 @@ services:
 
   tts-stack:
     container_name: tts-stack
-    image: ghcr.io/gabrielbelli/calliope-tts:v0.2.0
+    image: ghcr.io/gabrielbelli/calliope-tts:v0.3.0
     pull_policy: always
     restart: unless-stopped
     expose:
@@ -473,7 +473,7 @@ services:
 
   tts-long:
     container_name: tts-long
-    image: ghcr.io/gabrielbelli/calliope-tts-long:v0.2.0
+    image: ghcr.io/gabrielbelli/calliope-tts-long:v0.3.0
     pull_policy: always
     restart: unless-stopped
     expose:
@@ -903,7 +903,7 @@ services:
   # downloading into the ui-cache volume, and needing nothing on the LAN.
   voice-ui:
     container_name: voice-ui
-    image: ghcr.io/gabrielbelli/calliope-ui:v0.2.0
+    image: ghcr.io/gabrielbelli/calliope-ui:v0.3.0
     pull_policy: always
     restart: unless-stopped
     # NO PORTS. The gateway reaches this service on `edge` and forwards
@@ -984,7 +984,7 @@ services:
   # (ADR 0013, "Renamed").
   voice-satellites:
     container_name: voice-satellites
-    image: ghcr.io/gabrielbelli/calliope-satellites:v0.2.0
+    image: ghcr.io/gabrielbelli/calliope-satellites:v0.3.0
     pull_policy: always
     restart: unless-stopped
     expose:

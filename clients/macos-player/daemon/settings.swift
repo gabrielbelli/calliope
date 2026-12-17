@@ -64,6 +64,21 @@ enum Proxy {
         }.resume()
     }
 
+    /// A small JSON body, and whatever came back; nil when nothing did.
+    static func post(_ path: String, _ body: [String: Any], timeout: TimeInterval = 3,
+                     completion: @escaping ([String: Any]?) -> Void) {
+        guard let url = URL(string: localServerURL + path) else { return completion(nil) }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        URLSession.shared.dataTask(with: request) { data, _, _ in
+            let body = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+            DispatchQueue.main.async { completion(body) }
+        }.resume()
+    }
+
     /// Asked for a while rather than once: after a restart the proxy needs a
     /// moment to bind its port, and "no answer" a quarter-second after saving
     /// would be a lie about the setting.
@@ -207,6 +222,7 @@ final class SettingsModel: ObservableObject {
     // Engines
     @Published var macOn = true
     @Published var keepLoaded = false
+    @Published var readInPlace = true
     @Published var macLoaded: Bool?
     @Published var calliopeOn = false
     @Published var url = ""
@@ -229,6 +245,9 @@ final class SettingsModel: ObservableObject {
     @Published var openClipPresent = false
     @Published var openClipInstalled = false
     @Published var openClipNote: String?
+    @Published var browserInstalled = false
+    @Published var vaults: [InAppReaders.Vault] = []
+    @Published var readersNote: String?
 
     static let speeds = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
     static let example = "calliope speak --reader -f explanation.md"
@@ -259,6 +278,7 @@ final class SettingsModel: ObservableObject {
         chosen = Preference.voices
         macOn = Preference.macOn
         keepLoaded = Preference.keepLoaded
+        readInPlace = Preference.readInPlace
         calliopeOn = host.calliopeOn
         url = host.calliopeURL
         key = host.calliopeKey
@@ -499,6 +519,8 @@ final class SettingsModel: ObservableObject {
             cliPath = brewed
         }
         skillPresent = files.fileExists(atPath: bundledSkill.path)
+        browserInstalled = InAppReaders.browserInstalled
+        vaults = InAppReaders.vaults()
         openClipPresent = files.fileExists(atPath: openClip.path)
         openClipInstalled = files.fileExists(atPath: extensionDir.appendingPathComponent("openclip.json").path)
     }
@@ -516,6 +538,39 @@ final class SettingsModel: ObservableObject {
             cliProblem = nil
         } catch {
             cliProblem = "Could not install: \(error.localizedDescription)"
+        }
+        withAnimation(settle) { readIntegrations() }
+    }
+
+    func setReadInPlace(_ on: Bool) {
+        readInPlace = on
+        readersNote = nil     // what the switch does is said where the note was
+        Preference.readInPlace = on
+    }
+
+    var canInstallReaders: Bool { InAppReaders.isCarried }
+
+    /// A BROWSER LOADS AN EXTENSION ONLY WHEN SOMEBODY HANDS IT OVER, so this puts the folder in
+    /// front of them and says where it goes. Updates after that are this app's own to make.
+    func installBrowserReader() {
+        do {
+            try InAppReaders.installBrowser()
+            NSWorkspace.shared.activateFileViewerSelecting([InAppReaders.browserFolder])
+            readersNote = "In the browser, open the Extensions page, turn on Developer mode, and drag the "
+                + "browser-extension folder onto it."
+        } catch {
+            readersNote = "Could not install: \(error.localizedDescription)"
+        }
+        withAnimation(settle) { readIntegrations() }
+    }
+
+    func installObsidianReader(in vault: InAppReaders.Vault) {
+        do {
+            try InAppReaders.install(in: vault)
+            readersNote = "In Obsidian, open Settings, Community plugins, and turn on Calliope. "
+                + "If it is not listed, reload the list there first."
+        } catch {
+            readersNote = "Could not install: \(error.localizedDescription)"
         }
         withAnimation(settle) { readIntegrations() }
     }
@@ -1268,6 +1323,30 @@ private struct IntegrationsPane: View {
 
     var body: some View {
         PaneScroll {
+            Panel(title: "Read in place", footer: model.readersNote
+                  ?? (model.readInPlace
+                      ? "\u{2325}\u{2318}S reads a selection in the page or the note itself and marks each word "
+                          + "there. Everywhere else it opens Calliope's own window."
+                      : "\u{2325}\u{2318}S opens Calliope's own window everywhere, with the readers below installed "
+                          + "or not.")) {
+                Row(title: "Read in the browser and in Obsidian") {
+                    Switch(isOn: Binding(get: { model.readInPlace }, set: { model.setReadInPlace($0) }))
+                }
+                Row(title: "Browser", detail: "Brave, Chrome, Edge and other Chromium browsers") {
+                    Button(model.browserInstalled ? "Show in Finder" : "Install\u{2026}") { model.installBrowserReader() }
+                        .disabled(!model.canInstallReaders)
+                }
+                if model.vaults.isEmpty {
+                    Row(title: "Obsidian") { Text("No vault found").foregroundStyle(.secondary) }
+                }
+                ForEach(model.vaults) { vault in
+                    Row(title: "Obsidian", detail: vault.name) {
+                        Button(vault.installed ? "Reinstall" : "Install") { model.installObsidianReader(in: vault) }
+                            .disabled(!model.canInstallReaders)
+                    }
+                }
+            }
+
             Panel(title: "Command line", footer: commandNote) {
                 Row(title: "Status") {
                     if let path = model.cliPath {

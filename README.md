@@ -117,14 +117,15 @@ The same voices answer other programs on the Mac through a local,
 OpenAI-compatible API, and in a terminal:
 
 ```bash
-calliope speak --reader -f notes.md          # Markdown read as prose
+calliope speak --reader -f notes.md          # Markdown, shown formatted and read as prose
 calliope transcribe https://youtu.be/… --format srt
 calliope save -f notes.md -o notes.wav
 ```
 
 [`clients/macos-player`](clients/macos-player/README.md) has the rest: the
 local API, every command, an agent skill for spoken explanations, and the
-optional OpenClip action.
+optional OpenClip action. A [browser extension and an Obsidian plugin](clients/in-app-readers/README.md)
+read a selection in the page or the note itself.
 
 ## Around the house
 
@@ -412,6 +413,7 @@ configuration table.
 | [`services/ui`](services/ui/README.md) | The page and the routes behind it |
 | [`services/satellites`](services/satellites/README.md) | The satellite hub: deploy and upgrade, adoption, the device protocol, OTA, wake words, what each word does, MQTT |
 | [`packages/common`](packages/common/README.md) | The identity assertion, the scopes, the error envelope, `/health`, the entrypoint |
+| [`clients/in-app-readers`](clients/in-app-readers/README.md) | The browser extension and the Obsidian plugin that read a selection in place, through the Mac app |
 | [`clients/macos-player`](clients/macos-player/README.md) | The Mac app: the capsule and reader, Settings, the local API, the `calliope` command, the OpenClip action |
 | [`clients/korvo-satellite`](clients/korvo-satellite/README.md) | Satellite firmware: first flash, Wi-Fi setup, buttons, updates |
 | [`clients/pi-satellite`](clients/pi-satellite/README.md) | The Raspberry Pi satellite: install, audio, AirPlay |

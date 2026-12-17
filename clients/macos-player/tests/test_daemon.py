@@ -293,7 +293,7 @@ def test_the_calliope_fields_reach_the_process_that_reads_them():
     # value here that must never do that is the key.
     keys = set(re.findall(r'forKey:\s*("?\w+"?)', DAEMON_CODE + code(SHARED)))
     assert keys <= {'"speed"', "urlKey", "onKey", "voicesKey", "legacyVoiceKey", "macKey",
-                    "keepLoadedKey", "portKey", "calliopeKey"}, \
+                    "keepLoadedKey", "portKey", "calliopeKey", "readInPlaceKey"}, \
         f"something new is in UserDefaults, and a credential must not be: {keys}"
     # And the round trip is proven rather than claimed: the button reads back
     # what the proxy says it can reach.
@@ -565,3 +565,11 @@ def test_text_fields_can_paste():
                           ("NSText.cut(_:)", '"x"'), ("NSText.selectAll(_:)", '"a"')):
         assert re.search(r"action: #selector\(" + re.escape(selector) + r"\), keyEquivalent: " + key,
                          DAEMON_CODE), f"{selector} is not on {key}"
+
+
+def test_a_long_selection_is_copied_though_accessibility_calls_it_one_line():
+    """Chromium's accessibility text joins a page's blocks with no line break, so "one line" alone
+    sent a paragraph and its list to the reader as one run of words."""
+    read = DAEMON_CODE[DAEMON_CODE.index("static func read(completion"):]
+    shortcut = read[:read.index("completion(Content(text: accessible))")]
+    assert "accessible.count <= phrase" in shortcut

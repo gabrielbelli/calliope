@@ -1,10 +1,12 @@
 # macos-player
 
-Select text in any app, click **Speak** in [OpenClip](https://github.com/ganeshmshetty/openclip),
-and a floating Liquid Glass capsule reads it aloud with Kokoro.
+Select text in any app, press ⌥⌘S (or click **Speak** in
+[OpenClip](https://github.com/ganeshmshetty/openclip)), and a floating Liquid Glass capsule reads
+it aloud with Kokoro. In a browser or in Obsidian, with
+[their readers](../in-app-readers/README.md) installed, it is read in the page or the note itself.
 
 ```text
-OpenClip "Speak"  ──text file──►  calliope-player (Swift)        ──POST /v1/audio/speech──►  server/server.py :47815
+⌥⌘S or "Speak"    ──JSON file──►  calliope-player (Swift)        ──POST /v1/audio/speech──►  server/server.py :47815
                                   detects the language                 response_format pcm          Kokoro-82M, ONNX, CPU
                                   splits sentences                                                   started on demand,
                                   ◀◀ ❙❙ ▶▶  − speed +  ✕                                             exits after 15 min idle
@@ -29,8 +31,10 @@ address, so an agent can read an explanation aloud through the voices you chose.
 | `shared/paths.swift` | Where everything is, said once and compiled into both binaries |
 | `shared/preferences.swift` | The settings both halves read: voices per language, the engines, the port |
 | `daemon/main.swift` | The daemon: the menu bar item, the hotkey, the proxy it supervises |
+| `daemon/readers.swift` | Puts the browser extension and the Obsidian plugin where each is loaded from |
 | `daemon/settings.swift` | Settings: General, Voices, Engines, Local API, Integrations |
-| `player/main.swift` | The player: language detection, sentence splitting, playback, the capsule |
+| `player/main.swift` | The player: playback, the capsule, the reader |
+| `player/document.swift` | What a selection is: HTML, rich text or Markdown as blocks, drawn and spoken |
 | `player/defaults.swift` | The carry from the pre-rename suite |
 | `server/server.py` | The proxy on loopback, and the Kokoro engine it starts on demand (`--engine`) |
 | `cli/` | The `calliope` command: speak, save, transcribe, translate, links, glossaries, jobs |
@@ -48,6 +52,7 @@ Calliope.app/Contents/
   Resources/cli/calliope                                 the command, linked to ~/.local/bin
   Resources/skill/calliope-voice/SKILL.md                a skill file, never installed
   Resources/openclip/                                    what Settings reinstalls OpenClip's Speak from
+  Resources/readers/                                     the browser extension and the Obsidian plugin
 ```
 
 Everything that changes stays outside it, in `~/.local/share/calliope`: the Python 3.12 venv,
@@ -77,7 +82,7 @@ Three environment variables, all optional:
 |---|---|---|
 | `CALLIOPE_APP_DIR` | `/Applications` | Installing somewhere else; the extension follows |
 | `CALLIOPE_SIGN_IDENTITY` | `Calliope Local Signing` if it is in the Keychain, else `-` (ad-hoc) | `Developer ID Application: …`, for a notarisable build |
-| `CALLIOPE_VERSION` | `0.2.0` | The version the app reports |
+| `CALLIOPE_VERSION` | `0.3.0` | The version the app reports |
 
 > Ad-hoc is enough to run on the machine that built it and not enough to run anywhere else.
 > A Gatekeeper-clean download needs a Developer ID identity and notarisation.
@@ -103,6 +108,19 @@ old suite is left alone.
 
 ## Behaviour worth knowing
 
+- **Formatting** is kept. A selection arrives as HTML, rich text or Markdown, whichever the
+  application offers, and the reader draws its headings, lists, checkboxes, tables, quotes and
+  code. Bullets, web addresses, markup and code blocks are shown and not spoken (code selected on
+  its own is), and a heading is followed by a short pause. Nothing is fetched to draw it: images
+  and scripts in a page's HTML are ignored.
+- **The clipboard** is used for a selection longer than a phrase (80 characters, or any line
+  break), because formatting exists nowhere else: the daemon presses ⌘C, reads the copy and puts
+  back what was there. A phrase is read through Accessibility and the clipboard is not touched.
+- **Read in place**: the hotkey and OpenClip ask the application in front first. If its Calliope
+  reader is connected and finds a selection, it reads it there; a PDF, the address bar or an
+  application without one gets the capsule. Only one of them reads at a time.
+  Settings › Integrations › **Read in the browser and in Obsidian** turns this off, and everything
+  opens the capsule.
 - **Language** comes from `NLLanguageRecognizer` over the whole selection. Below 0.5
   confidence (`ok`, a lone command) it falls back to English.
 - **Voices** are chosen per language in Settings › Voices, for the languages you add; any
@@ -117,7 +135,7 @@ old suite is left alone.
   it has to load first (see *Engines and footprint*). Sentences over 140 characters are split at clause punctuation so a
   long first sentence does not hold up the start.
 - **Reader**: the speech-bubble button grows the capsule upwards into a box showing the whole
-  selection as it was selected — paragraphs and line breaks intact, one text size. Words already
+  selection, with its formatting. Words already
   read are bright, the rest dimmed, and an underline sweeps across each word for as long as it
   is spoken. The box scrolls when the reading moves to a new line, keeping it in the middle, and
   clicking a word jumps to its sentence. The controls row keeps its width and screen position
@@ -209,7 +227,8 @@ calliope status --test                        # what is running, and a test of t
 ```
 
 Markdown is read as prose: code blocks, link targets, images and markup are left out, and
-headings and list items end as sentences. `install.sh` links the command into `~/.local/bin`;
+headings and list items end as sentences. `speak` shows it formatted, with the reader open; text
+that looks like Markdown is taken for it, and `--plain` says it is not. `install.sh` links the command into `~/.local/bin`;
 Settings › Integrations can do the same for an app installed another way. Everything but
 `speak`, `stop` and this Mac's own voice needs the Calliope server; `jobs` and `clips add`
 need a key made with the `user-jobs` preset.

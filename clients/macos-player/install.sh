@@ -17,7 +17,7 @@ app="${CALLIOPE_APP_DIR:-/Applications}/Calliope.app"
 # version than it contains makes "which build is this" unanswerable -- measured:
 # after installing from source, Calliope.app said 0.1.0 while carrying every
 # 0.1.1 change, and that is the first thing anybody checks.
-version="${CALLIOPE_VERSION:-0.2.0}"
+version="${CALLIOPE_VERSION:-0.3.0}"
 # Ad-hoc by default, which is enough to run here and not enough to run
 # elsewhere. Set this to a "Developer ID Application: ..." identity to produce
 # something notarisable.
@@ -109,12 +109,12 @@ target="$(uname -m)-apple-macos26.0"
 
 echo "==> Daemon"
 swiftc -O -swift-version 5 -target "$target" "$here/shared/paths.swift" "$here/shared/mark.swift" \
-    "$here/shared/preferences.swift" "$here/daemon/main.swift" "$here/daemon/settings.swift" \
+    "$here/shared/preferences.swift" "$here/daemon/main.swift" "$here/daemon/settings.swift" "$here/daemon/readers.swift" \
     -o "$contents/MacOS/calliope-daemon"
 
 echo "==> Player"
 swiftc -O -swift-version 5 -target "$target" "$here/shared/paths.swift" \
-    "$here/shared/preferences.swift" "$here/player/main.swift" "$here/player/defaults.swift" \
+    "$here/shared/preferences.swift" "$here/player/main.swift" "$here/player/document.swift" "$here/player/defaults.swift" \
     -o "$helper/MacOS/calliope-player"
 
 echo "==> Server"
@@ -142,6 +142,9 @@ cp -R "$here/skill" "$contents/Resources/skill"
 mkdir -p "$contents/Resources/openclip"
 install -m 0644 "$here/openclip/openclip.json" "$here/openclip/icon.svg" \
     "$here/openclip/calliope.py" "$contents/Resources/openclip/"
+# Built already (clients/in-app-readers/dist), so that installing needs no Node.
+mkdir -p "$contents/Resources/readers"
+cp -R "$here/../in-app-readers/dist/browser" "$here/../in-app-readers/dist/obsidian" "$contents/Resources/readers/"
 
 echo "==> Bundle"
 sed "s/__VERSION__/$version/g" "$here/bundle/Calliope-Info.plist" > "$contents/Info.plist"

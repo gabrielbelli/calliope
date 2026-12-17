@@ -76,7 +76,7 @@ def rendered(tmp_path_factory):
     subprocess.run(
         ["swiftc", "-swift-version", "5",
          *(str(ROOT / name) for name in ("shared/paths.swift", "shared/mark.swift",
-                                         "shared/preferences.swift", "daemon/settings.swift",
+                                         "shared/preferences.swift", "daemon/settings.swift", "daemon/readers.swift",
                                          "tests/harness/settings/main.swift")),
          "-o", str(binary)],
         check=True, capture_output=True, text=True)

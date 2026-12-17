@@ -8,8 +8,45 @@ same version.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-17
+
+Calliope reads where you are: in the web page, in the Obsidian note, and
+everywhere else in a window that keeps the formatting of what was selected.
+
+### Upgrading from 0.2.0
+
+- **Image tags** in `compose.yaml` move to `v0.3.0`.
+- **Mac app:** macOS asks for Accessibility again after an upgrade, as it does
+  for every copy of a program.
+
+### Added
+
+- **Mac app: the reader keeps a selection's formatting.** Headings, lists,
+  checkboxes, tables, quotes and code are drawn as they were selected, from a
+  page, a document or Markdown. Bullets, addresses and code are not spoken.
+- **Mac app: a browser extension and an Obsidian plugin.** ⌥⌘S over a selection
+  in either reads it in the page or the note, marking each word there, instead
+  of opening the capsule. Install them from *Settings › Integrations*.
+- A switch in *Settings › Integrations* that turns reading in place off, for
+  the capsule everywhere.
+- **Satellites: a CM6206 card's optical input.** A Raspberry Pi with that USB
+  card plays a television's optical output, with a volume of its own, and turns
+  it down while the satellite speaks. The hub, the page and Home Assistant
+  (integration 0.3.2) have a switch and a slider for it.
+- `calliope speak --app` and `--selection`, for programs that hand over a
+  selection with its formatting and the application it came from.
+
+### Changed
+
+- Mac app: a selection longer than a phrase is copied to read its formatting,
+  and the clipboard is put back. Before, it was copied only where Accessibility
+  gave nothing.
+
 ### Fixed
 
+- Mac app: the local API refuses a web page that sends no `Origin`, such as an
+  image's address. Such a page could reach its GET routes, though not read
+  the answers.
 - Admin warned about every secret ever imported from a service's environment,
   for good, even after the variable was removed. A service now reports the
   copies it still has set, and the warning lasts exactly as long as they do.
@@ -120,5 +157,6 @@ a GPU.
 The first release: speech to text, speech, long-form cloned speech and an
 OpenAI-compatible gateway, with a web page and a Mac player.
 
-[Unreleased]: https://github.com/gabrielbelli/calliope/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/gabrielbelli/calliope/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/gabrielbelli/calliope/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/gabrielbelli/calliope/releases/tag/v0.2.0

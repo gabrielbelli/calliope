@@ -1,0 +1,4 @@
+body { max-width: 40em; margin: 3em auto; font: 17px/1.6 Georgia, serif; }
+.hidden { display: none; }
+#far { margin-top: 3000px; }
+.gap { height: 2500px; }
